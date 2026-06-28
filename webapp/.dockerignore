@@ -1,0 +1,9 @@
+# Only server.js and public/ are needed in the image.
+node_modules
+npm-debug.log*
+README.md
+docker-compose.yml
+.dockerignore
+.git
+.gitignore
+*.md

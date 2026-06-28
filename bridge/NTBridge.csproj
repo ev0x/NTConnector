@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    NTBridge - localhost TCP <-> NinjaTrader ATI bridge for the NTConnector
+    Sierra Chart study.
+
+    NinjaTrader.Client.dll is a .NET Framework assembly, so this targets
+    .NET Framework 4.8 and builds x64 to match Sierra Chart (64-bit) and the
+    64-bit NinjaTrader.Client.dll in NinjaTrader 8's bin64 folder.
+
+    Build (from this folder):
+        dotnet build -c Release
+    or with MSBuild:
+        msbuild NTBridge.csproj /p:Configuration=Release
+
+    If your NinjaTrader 8 is installed somewhere non-default, override the
+    reference path:
+        dotnet build -c Release /p:NtClientDll="C:\Path\To\bin64\NinjaTrader.Client.dll"
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>8.0</LangVersion>
+    <AssemblyName>NTBridge</AssemblyName>
+    <RootNamespace>NTBridge</RootNamespace>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+
+  <!-- Default location of the 64-bit NinjaTrader managed client assembly. -->
+  <PropertyGroup>
+    <NtClientDll Condition="'$(NtClientDll)' == ''">C:\Program Files (x86)\NinjaTrader 8\bin64\NinjaTrader.Client.dll</NtClientDll>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="NinjaTrader.Client">
+      <HintPath>$(NtClientDll)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

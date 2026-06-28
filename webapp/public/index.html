@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NTConnector Monitor</title>
+<style>
+  :root { --bg:#0e1116; --panel:#171c24; --line:#2a323d; --txt:#e6e9ee; --dim:#8a94a3;
+          --green:#33c46a; --red:#ff5b5b; --amber:#ffc23d; --blue:#3da5ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt);
+         font:14px/1.4 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; }
+  header { display:flex; align-items:center; gap:16px; padding:12px 18px;
+           background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  h1 { font-size:16px; margin:0; font-weight:600; letter-spacing:.3px; }
+  .pill { padding:3px 10px; border-radius:999px; font-size:12px; font-weight:600;
+          background:#222a35; color:var(--dim); }
+  .pill.ok { background:rgba(51,196,106,.15); color:var(--green); }
+  .pill.warn { background:rgba(255,194,61,.15); color:var(--amber); }
+  .pill.bad { background:rgba(255,91,91,.15); color:var(--red); }
+  .wrap { display:grid; grid-template-columns:300px 1fr; gap:14px; padding:14px; }
+  @media (max-width:760px){ .wrap{ grid-template-columns:1fr; } }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .label { color:var(--dim); font-size:12px; text-transform:uppercase; letter-spacing:.5px; }
+  .pos { font-size:46px; font-weight:700; line-height:1; margin:6px 0 2px; }
+  .pos.long { color:var(--green); } .pos.short { color:var(--red); } .pos.flat { color:var(--dim); }
+  .row { display:flex; justify-content:space-between; padding:7px 0; border-bottom:1px solid var(--line); }
+  .row:last-child { border-bottom:0; }
+  .row .v { font-variant-numeric:tabular-nums; font-weight:600; }
+  #modebar { display:flex; gap:6px; margin:10px 0 4px; }
+  #modebar button { flex:1; background:#222a35; color:var(--dim); padding:6px; font-size:12px;
+                    font-weight:700; border-radius:6px; }
+  #modebar button.active { background:var(--blue); color:#fff; }
+  .sub { margin-top:14px; border-top:1px solid var(--line); padding-top:10px; }
+  input[type=number]{ width:96px; background:#0e1116; color:var(--txt);
+    border:1px solid var(--line); border-radius:6px; padding:4px 8px; font:inherit; text-align:right; }
+  .big { font-size:19px; font-weight:700; }
+  .btns { display:flex; flex-direction:column; gap:10px; margin-top:16px; }
+  button { font:inherit; font-weight:700; border:0; border-radius:8px; padding:13px;
+           cursor:pointer; color:#fff; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .flat { background:var(--red); } .flat:hover:not(:disabled){ background:#e04848; }
+  .flatall { background:#7a2230; } .flatall:hover:not(:disabled){ background:#92313f; }
+  #chartCard { padding:0; display:flex; flex-direction:column; min-height:400px; }
+  #tfbar { display:flex; gap:6px; padding:8px 10px; border-bottom:1px solid var(--line); flex-wrap:wrap; align-items:center; }
+  #tfbar button { background:#222a35; color:var(--dim); padding:5px 11px; font-size:12px;
+                  font-weight:700; border-radius:6px; }
+  #tfbar button.active { background:var(--blue); color:#fff; }
+  #chartWrap { position:relative; flex:1; min-height:320px; }
+  #chartWrap canvas { display:block; width:100%; height:100%; }
+  #msg { position:absolute; top:10px; left:12px; font-size:12px; color:var(--dim); }
+  .stamp { color:var(--dim); font-size:11px; margin-left:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>NTConnector&nbsp;Monitor</h1>
+  <span id="pBridge" class="pill">BRIDGE …</span>
+  <span id="pNT" class="pill">NT …</span>
+  <span id="sym" class="pill"></span>
+  <span id="stamp" class="stamp"></span>
+</header>
+
+<div class="wrap">
+  <div class="card">
+    <div class="label">Data source</div>
+    <div id="modebar">
+      <button data-mode="sierra">Sierra (study)</button>
+      <button data-mode="ntdirect">NT Direct</button>
+    </div>
+    <div class="label" style="margin-top:8px">Position (NT)</div>
+    <div id="pos" class="pos flat">0</div>
+    <div id="posWord" class="label">flat</div>
+    <div class="row"><span>Last</span><span class="v" id="last">–</span></div>
+    <div class="row"><span>Bid / Ask</span><span class="v" id="bidask">–</span></div>
+    <div class="row"><span>Entry</span><span class="v" id="entry">–</span></div>
+    <div class="row"><span style="color:var(--green)">Take Profit</span><span class="v" id="tp">–</span></div>
+    <div class="row"><span style="color:var(--red)">Stop Loss</span><span class="v" id="sl">–</span></div>
+    <div class="row"><span>Open PnL</span><span class="v" id="opnl">–</span></div>
+    <div class="row"><span>Realized PnL</span><span class="v" id="rpnl">–</span></div>
+    <div class="row"><span>Account</span><span class="v" id="acct">–</span></div>
+
+    <div id="ntManual" class="sub" style="display:none">
+      <div class="label">NT-direct inputs (optional)</div>
+      <div class="row"><span>Entry price</span>
+        <span class="v"><input id="mEntry" type="number" step="any" placeholder="–"></span></div>
+      <div class="row"><span style="color:var(--green)">Take Profit</span>
+        <span class="v"><input id="mTP" type="number" step="any" placeholder="–"></span></div>
+      <div class="row"><span style="color:var(--red)">Stop Loss</span>
+        <span class="v"><input id="mSL" type="number" step="any" placeholder="–"></span></div>
+      <div class="row"><span>$ / point</span>
+        <span class="v"><input id="mPV" type="number" step="any" placeholder="e.g. 125000"></span></div>
+    </div>
+
+    <div class="sub">
+      <div class="label">Copy-trader totals</div>
+      <div class="row"><span>Multiplier&nbsp;×</span>
+        <span class="v"><input id="mult" type="number" min="0" step="0.1" value="1"></span></div>
+      <div class="row"><span>≈ total contracts</span><span class="v" id="implied">–</span></div>
+      <div class="row"><span>Total Open PnL</span><span class="v" id="topnl">–</span></div>
+      <div class="row"><span>Total Realized</span><span class="v" id="trpnl">–</span></div>
+      <div class="row"><span>TOTAL PnL</span><span class="v big" id="tpnl">–</span></div>
+    </div>
+
+    <div class="btns">
+      <button id="btnFlat" class="flat" disabled>FLATTEN THIS POSITION</button>
+      <button id="btnFlatAll" class="flatall" disabled>FLATTEN EVERYTHING (all accounts)</button>
+    </div>
+  </div>
+
+  <div class="card" id="chartCard">
+    <div id="tfbar"></div>
+    <div id="chartWrap">
+      <div id="msg">connecting…</div>
+      <canvas id="chart"></canvas>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const pts = [];                 // {t, last, pos} full history (this session)
+const MAX_PTS = 90000;          // ~1 day at ~1/s
+let st = null;
+
+// ----- timeframe selector -----
+const TFS = [
+  ['1m', 60e3], ['5m', 300e3], ['15m', 900e3], ['1h', 3600e3],
+  ['2h', 7200e3], ['4h', 14400e3], ['6h', 21600e3], ['1d', 86400e3],
+];
+let windowMs = 300e3;           // default 5m
+(function buildTfBar(){
+  const bar = $('tfbar');
+  bar.appendChild(Object.assign(document.createElement('span'),
+    { textContent: 'Window:', style: 'color:var(--dim);font-size:12px;margin-right:2px' }));
+  TFS.forEach(([label, ms]) => {
+    const b = document.createElement('button');
+    b.textContent = label; b.dataset.ms = ms;
+    if (ms === windowMs) b.classList.add('active');
+    b.onclick = () => {
+      windowMs = ms;
+      [...bar.querySelectorAll('button')].forEach(x => x.classList.toggle('active', x === b));
+      draw();
+    };
+    bar.appendChild(b);
+  });
+})();
+
+// price precision: prefer the study's exact decimals (from tick size); else
+// infer from the data so e.g. 6E shows 1.14685, not 1.15.
+let obsDec = 0;
+function decOf(n){ if(!isFinite(n)) return 0; const s=String(n); const i=s.indexOf('.'); return i<0?0:(s.length-i-1); }
+// decimals needed to represent the tick size exactly (FP-safe), e.g. 0.00005 -> 5
+function decFromTick(t){
+  if (!t || !isFinite(t) || t<=0) return 0;
+  for (let d=0; d<12; d++){ const r=t*Math.pow(10,d); if (Math.abs(r-Math.round(r))<1e-6) return d; }
+  return 0;
+}
+function effDec(){
+  let d = (st && st.tick>0) ? decFromTick(st.tick) : 0;   // most reliable
+  if (!d) d = (st && Number.isFinite(st.dec)) ? st.dec : 0;
+  d = Math.max(d, obsDec);
+  return Math.min(8, Math.max(2, d));
+}
+function px(n){
+  return (n==null || !isFinite(n) || n===0) ? '–' : Number(n).toFixed(effDec());
+}
+function money(n){ return (n==null||!isFinite(n)) ? '–' : Number(n).toFixed(2); }
+function pnlColor(n){ return n>0?'var(--green)':n<0?'var(--red)':'var(--txt)'; }
+
+// copy-trader multiplier (persisted)
+const MULT_KEY = 'ntmon.mult';
+function getMult(){ const v = parseFloat($('mult').value); return (Number.isFinite(v) && v>=0) ? v : 1; }
+(function initMult(){
+  const saved = parseFloat(localStorage.getItem(MULT_KEY));
+  if (Number.isFinite(saved) && saved>=0) $('mult').value = saved;
+  $('mult').addEventListener('input', () => {
+    localStorage.setItem(MULT_KEY, $('mult').value);
+    if (st) render(st);
+  });
+})();
+
+// data-source mode: 'sierra' (rich levels from study) or 'ntdirect' (NT only)
+const MODE_KEY = 'ntmon.mode';
+let mode = localStorage.getItem(MODE_KEY) || 'sierra';
+let levels = { entry:0, sl:0, tp:0 };   // values the chart draws (set by render)
+function applyModeUI(){
+  document.querySelectorAll('#modebar button').forEach(b =>
+    b.classList.toggle('active', b.dataset.mode === mode));
+  $('ntManual').style.display = (mode === 'ntdirect') ? '' : 'none';
+}
+document.querySelectorAll('#modebar button').forEach(b => {
+  b.onclick = () => { mode = b.dataset.mode; localStorage.setItem(MODE_KEY, mode); applyModeUI(); if (st) render(st); };
+});
+['mEntry','mTP','mSL','mPV'].forEach(id => {
+  const el = $(id), k = 'ntmon.' + id, v = localStorage.getItem(k);
+  if (v !== null) el.value = v;
+  el.addEventListener('input', () => { localStorage.setItem(k, el.value); if (st) render(st); });
+});
+applyModeUI();
+
+// resolve the entry/SL/TP/openPnL to display, per mode
+function computeView(s){
+  if (mode === 'ntdirect'){
+    const entry = parseFloat($('mEntry').value);
+    const pv = parseFloat($('mPV').value);
+    const sl = parseFloat($('mSL').value);
+    const tp = parseFloat($('mTP').value);
+    let opnl = NaN;
+    if (Number.isFinite(entry) && Number.isFinite(pv) && s.posQty)
+      opnl = (s.last - entry) * s.posQty * pv;   // signed qty handles long/short
+    return {
+      entry: Number.isFinite(entry)?entry:0,
+      sl: Number.isFinite(sl)?sl:0,
+      tp: Number.isFinite(tp)?tp:0,
+      openPnl: opnl
+    };
+  }
+  return { entry:s.avg, sl:s.sl, tp:s.tp, openPnl:s.openPnl };
+}
+
+function setPill(el, text, cls){ el.textContent = text; el.className = 'pill ' + (cls||''); }
+
+function render(s){
+  st = s;
+  // learn the instrument's precision from the data (fallback before SCPOS dec)
+  obsDec = Math.max(obsDec, decOf(s.last), decOf(s.bid), decOf(s.ask), decOf(s.avg), decOf(s.sl), decOf(s.tp));
+  // health pills
+  if (!s.bridgeConnected) setPill($('pBridge'),'BRIDGE DOWN','bad');
+  else if (!s.bridgeHealthy) setPill($('pBridge'),'BRIDGE STALLED','warn');
+  else setPill($('pBridge'),'BRIDGE UP','ok');
+  setPill($('pNT'), s.ntConnected ? 'NT CONNECTED' : 'NT NOT CONNECTED', s.ntConnected ? 'ok':'warn');
+  $('sym').textContent = s.symbol || '';
+
+  // position
+  const q = s.posQty || 0;
+  const posEl = $('pos');
+  posEl.textContent = (q>0?'+':'') + q;
+  posEl.className = 'pos ' + (q>0?'long':q<0?'short':'flat');
+  $('posWord').textContent = q>0?('LONG '+q):q<0?('SHORT '+(-q)):'flat';
+
+  // mode-aware levels (Sierra study vs NT-direct)
+  const v = computeView(s);
+  levels = { entry: v.entry, sl: v.sl, tp: v.tp };
+
+  $('last').textContent   = px(s.last);
+  $('bidask').textContent = px(s.bid) + ' / ' + px(s.ask);
+  $('entry').textContent  = px(v.entry);
+  $('tp').textContent     = v.tp ? px(v.tp) : '–';
+  $('sl').textContent     = v.sl ? px(v.sl) : '–';
+  $('opnl').textContent   = Number.isFinite(v.openPnl) ? money(v.openPnl) : '–';
+  $('opnl').style.color   = pnlColor(v.openPnl || 0);
+  $('rpnl').textContent   = money(s.rpnl);
+  $('rpnl').style.color   = pnlColor(s.rpnl);
+  $('acct').textContent   = s.account || '';
+
+  // copy-trader scaled totals
+  const M = getMult();
+  const qty = s.posQty || 0;
+  const totalQty = Math.abs(qty) * M;
+  $('implied').textContent = (qty>0?'+':qty<0?'-':'') + (Number.isInteger(totalQty)?totalQty:totalQty.toFixed(1)) + '  (×' + M + ')';
+  const baseOpen = Number.isFinite(v.openPnl) ? v.openPnl : 0;
+  const tOpen = baseOpen * M, tReal = (s.rpnl||0) * M, tTot = tOpen + tReal;
+  $('topnl').textContent = money(tOpen); $('topnl').style.color = pnlColor(tOpen);
+  $('trpnl').textContent = money(tReal); $('trpnl').style.color = pnlColor(tReal);
+  $('tpnl').textContent  = money(tTot);  $('tpnl').style.color  = pnlColor(tTot);
+  $('stamp').textContent = new Date(s.updatedMs||Date.now()).toLocaleTimeString();
+
+  // flatten enabled only when bridge healthy + NT connected
+  const canCmd = s.bridgeConnected && s.bridgeHealthy && s.ntConnected;
+  $('btnFlat').disabled = !canCmd;
+  $('btnFlatAll').disabled = !canCmd;
+
+  // chart point (only when we have a real price)
+  if (s.last && isFinite(s.last)) {
+    const p = { t: Date.now(), last: s.last, pos: q };
+    const tail = pts[pts.length-1];
+    if (!tail || tail.last !== p.last || tail.pos !== p.pos || (p.t - tail.t) > 1000) {
+      pts.push(p);
+      if (pts.length > MAX_PTS) pts.shift();
+    }
+  }
+  $('msg').textContent = pts.length ? '' : 'waiting for market data…';
+  draw();
+}
+
+// ---- self-contained canvas chart: price line + position-tinted background ----
+const cv = $('chart'), ctx = cv.getContext('2d');
+function resize(){
+  const r = cv.parentElement.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.max(50, r.width * dpr);
+  cv.height = Math.max(50, r.height * dpr);
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  draw();
+}
+window.addEventListener('resize', resize);
+
+function draw(){
+  const w = cv.clientWidth, h = cv.clientHeight;
+  ctx.clearRect(0,0,w,h);
+
+  // filter to the selected window, then downsample to ~canvas width
+  const now = Date.now(), from = now - windowMs;
+  let win = pts.filter(p => p.t >= from);
+  if (win.length < 2) win = pts.slice(-Math.max(2, win.length));
+  let vis = win;
+  const maxPlot = Math.max(200, Math.floor(w));
+  if (win.length > maxPlot){
+    const stride = Math.ceil(win.length / maxPlot);
+    vis = [];
+    for (let i=0;i<win.length;i+=stride) vis.push(win[i]);
+    if (vis[vis.length-1] !== win[win.length-1]) vis.push(win[win.length-1]);
+  }
+  if (vis.length < 2) return;
+
+  const dec = effDec();
+  const lasts = vis.map(p=>p.last);
+  let lo = Math.min(...lasts), hi = Math.max(...lasts);
+  // make sure entry / SL / TP lines are visible within the y-range
+  const lvlVals = [levels.entry, levels.sl, levels.tp].filter(x => x && isFinite(x));
+  lvlVals.forEach(x => { lo = Math.min(lo, x); hi = Math.max(hi, x); });
+  if (hi===lo){ hi+=1; lo-=1; }
+  const pad = (hi-lo)*0.12; lo-=pad; hi+=pad;
+  const padL=8, padR=66, padT=10, padB=26;
+  const X = i => padL + (w-padL-padR) * (i/(vis.length-1));
+  const Y = v => padT + (h-padT-padB) * (1-(v-lo)/(hi-lo));
+
+  // background tint by CURRENT position
+  const q = (st && st.posQty) || 0;
+  ctx.fillStyle = q>0 ? 'rgba(51,196,106,.07)' : q<0 ? 'rgba(255,91,91,.07)' : 'rgba(255,255,255,.02)';
+  ctx.fillRect(0,0,w,h);
+
+  // position history strip (bottom)
+  const stripH = 6, stripY = h - 16;
+  for (let i=0;i<vis.length-1;i++){
+    const pq = vis[i].pos;
+    if (!pq) continue;
+    ctx.fillStyle = pq>0 ? 'rgba(51,196,106,.55)' : 'rgba(255,91,91,.55)';
+    ctx.fillRect(X(i), stripY, Math.max(1, X(i+1)-X(i)+1), stripH);
+  }
+
+  // grid: min / mid / max
+  ctx.strokeStyle = 'rgba(255,255,255,.06)'; ctx.fillStyle = '#8a94a3';
+  ctx.font = '11px ui-monospace,Menlo,Consolas,monospace'; ctx.textBaseline='middle';
+  [hi,(hi+lo)/2,lo].forEach(v=>{
+    const y=Y(v);
+    ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(w-padR,y); ctx.stroke();
+    ctx.fillText(v.toFixed(dec), w-padR+6, y);
+  });
+
+  // entry / SL / TP level lines (dashed, labeled) - only when in a position
+  function level(v, color, tag){
+    if (!v || !isFinite(v) || v<lo || v>hi) return;
+    const y = Y(v);
+    ctx.save();
+    ctx.setLineDash([5,4]); ctx.strokeStyle = color; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(w-padR,y); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = color; ctx.textBaseline='middle';
+    ctx.fillText(tag+' '+v.toFixed(dec), padL+4, y-8);
+    ctx.fillText(v.toFixed(dec), w-padR+6, y);
+    ctx.restore();
+  }
+  level(levels.tp,    '#33c46a', 'TP');
+  level(levels.entry, '#9aa7b8', 'ENTRY');
+  level(levels.sl,    '#ff5b5b', 'SL');
+
+  // price line
+  ctx.beginPath();
+  for (let i=0;i<vis.length;i++){ const x=X(i), y=Y(vis[i].last); i?ctx.lineTo(x,y):ctx.moveTo(x,y); }
+  ctx.strokeStyle = '#3da5ff'; ctx.lineWidth = 1.6; ctx.stroke();
+
+  // last marker + label
+  const lx=X(vis.length-1), ly=Y(vis[vis.length-1].last);
+  ctx.fillStyle = q>0?'#33c46a':q<0?'#ff5b5b':'#3da5ff';
+  ctx.beginPath(); ctx.arc(lx,ly,3.2,0,7); ctx.fill();
+  ctx.fillStyle = '#e6e9ee'; ctx.textBaseline='bottom';
+  ctx.fillText(vis[vis.length-1].last.toFixed(dec), Math.min(lx+6, w-padR-2), ly-4);
+
+  // time axis: window start / end
+  ctx.fillStyle = '#8a94a3'; ctx.textBaseline='alphabetic';
+  ctx.fillText(new Date(vis[0].t).toLocaleTimeString(), padL, h-4);
+  const t1 = new Date(vis[vis.length-1].t).toLocaleTimeString();
+  ctx.fillText(t1, w-padR-ctx.measureText(t1).width, h-4);
+}
+
+// ---- command buttons ----
+async function post(url, name){
+  if (!confirm('Send ' + name + ' to NinjaTrader?\n\nThis will close the live position.')) return;
+  try {
+    const r = await fetch(url, { method:'POST' });
+    const j = await r.json();
+    if (!j.ok) alert(name + ' could not be sent (bridge unavailable).');
+  } catch(e){ alert(name + ' failed: ' + e.message); }
+}
+$('btnFlat').onclick    = () => post('/api/flatten', 'FLATTEN (close this position)');
+$('btnFlatAll').onclick = () => post('/api/flatten-all', 'FLATTEN EVERYTHING');
+
+// ---- live stream ----
+function connect(){
+  const es = new EventSource('/events');
+  es.onmessage = (e) => { try { render(JSON.parse(e.data)); } catch(_){} };
+  es.onerror = () => { setPill($('pBridge'),'WEB DISCONNECTED','bad'); /* EventSource auto-retries */ };
+}
+resize();
+connect();
+setInterval(draw, 1000);   // keep the time window scrolling even if ticks pause
+</script>
+</body>
+</html>

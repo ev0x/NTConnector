@@ -1,0 +1,46 @@
+# ---- Sierra Chart proprietary ACSIL headers (DO NOT redistribute) ----
+# These ship with Sierra Chart and are copyrighted. Users build the study by
+# copying these from their own Sierra Chart installation's ACS_Source folder.
+ACSILCustomChartBars.h
+ACSILDepthBars.h
+CandleStickPatternNames.h
+IntradayRecord.h
+sccolors.h
+scconstants.h
+scdatetime.h
+SCString.h
+scstructures.h
+SCStudyFunctions.h
+SCSymbolData.h
+sierrachart.h
+VAPContainer.h
+
+# ---- Build artifacts ----
+# Sierra study DLL output
+NTConnector.dll
+NTConnector.lib
+NTConnector.exp
+*.pdb
+*.o
+*.obj
+
+# C# bridge build output
+bridge/bin/
+bridge/obj/
+
+# NinjaTrader managed client (proprietary; users reference it from their install)
+NinjaTrader.Client.dll
+
+# ---- Node / webapp ----
+node_modules/
+npm-debug.log*
+
+# ---- Claude Code local config ----
+.claude/settings.local.json
+
+# ---- OS / editor ----
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/

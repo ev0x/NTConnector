@@ -1,0 +1,21 @@
+services:
+  ntmonitor:
+    build: .
+    container_name: ntconnector-monitor
+    restart: unless-stopped
+    ports:
+      - "8080:8080"            # open http://<this-host>:8080 from any LAN device
+    environment:
+      # Where NTBridge is reachable. If the bridge runs on the SAME machine as
+      # Docker Desktop (Windows/Mac), host.docker.internal works. If it runs on
+      # another LAN machine, set this to that machine's IP, e.g. 192.168.1.50.
+      BRIDGE_HOST: "host.docker.internal"
+      BRIDGE_PORT: "36999"
+      # Must match what the Sierra study / bridge is trading.
+      NT_ACCOUNT: "Sim101"
+      NT_SYMBOL: "FGBL 09-26"
+      PORT: "8080"
+    # Required on Linux Docker so host.docker.internal resolves to the host.
+    # Harmless on Docker Desktop. Remove if BRIDGE_HOST is a real LAN IP.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
