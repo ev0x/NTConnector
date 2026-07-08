@@ -815,6 +815,13 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 		Debug.Format("NTConnector scan: SierraSymbol='%s' chartSymbol='%s' MirrorSimOnly=%d Enabled=%d\n",
 			SierraSymbol.GetChars(), sc.Symbol.GetChars(), MirrorSimOnly ? 1 : 0, Enabled ? 1 : 0);
 
+	// Sierra net position. Fetched before the scan so an order's exit-vs-entry
+	// role can be judged by side-vs-position, and reused by flatten/position-
+	// sync below.
+	s_SCPositionData Pos;
+	sc.GetTradePosition(Pos);
+	double SierraPos = Pos.PositionQuantity;
+
 	{
 		s_SCTradeOrder Order;
 		int Index = 0;
@@ -823,6 +830,17 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 		{
 			++Index;
 			++OrdersSeen;
+
+			// Classify exit (position-reducing bracket leg) vs entry. Do NOT rely
+			// on IsAttachedOrder() alone (ParentInternalOrderID != 0): Sierra zeroes
+			// the parent link once the entry fills, after which a released SL/TP
+			// looks like a resting entry - which bypasses the NT-fill gate AND trips
+			// the HasRestingEntry guard, suppressing the position-sync market order.
+			// The OCO sibling link survives the fill; side-vs-position is a backstop.
+			bool IsExit = Order.IsAttachedOrder()
+				|| Order.OCOSiblingInternalOrderID != 0
+				|| (SierraPos > 0 && Order.BuySell == BSE_SELL)
+				|| (SierraPos < 0 && Order.BuySell == BSE_BUY);
 
 			const char* Reason = nullptr;
 			bool Working = Order.IsWorking();
@@ -835,7 +853,7 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 
 			// Capture SL/TP prices for the monitor (independent of mirroring or
 			// gating, so they show even before the NT entry fills).
-			if (Working && Order.Symbol == SierraSymbol && Order.IsAttachedOrder())
+			if (Working && Order.Symbol == SierraSymbol && IsExit)
 			{
 				int t = Order.OrderTypeAsInt;
 				bool IsStop = (t == SCT_ORDERTYPE_STOP || t == SCT_ORDERTYPE_STOP_LIMIT
@@ -856,14 +874,14 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 			// was a mirrored resting order or a position-sync market order). This
 			// prevents a resting stop/limit from opening an unintended position
 			// when fills are not perfectly aligned.
-			if (Reason == nullptr && GateOnNTFill && Order.IsAttachedOrder()
+			if (Reason == nullptr && GateOnNTFill && IsExit
 				&& Snap.NTPositionQty == 0.0)
 			{
 				Reason = "skip:awaiting-NT-position";
 			}
 
 			if (Reason == nullptr)
-				M.Attached = Order.IsAttachedOrder();
+				M.Attached = IsExit;
 
 			if (DebugOn)
 			{
@@ -901,11 +919,6 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 			sc.AddMessageToLog(Debug, 0);
 		}
 	}
-
-	// Sierra net position (used by flatten sync and position-sync below).
-	s_SCPositionData Pos;
-	sc.GetTradePosition(Pos);
-	double SierraPos = Pos.PositionQuantity;
 
 	// 2) PLACE new / CHANGE modified orders.
 	if (Enabled && Client->IsConnected())
