@@ -560,6 +560,8 @@ struct StudyState
 	long long FlattenDeadlineMs = 0;         // bounded retry deadline for the active flatten campaign (0 = not started)
 	long long LastMarketMs = 0;              // throttle position-sync market orders
 	std::set<std::string> EntryIds;          // NT ids of entry orders we placed
+	std::set<std::string> ExitIds;           // NT ids of exit (SL/TP) orders we placed
+	bool NTExitedAhead = false;              // NT filled an exit before Sierra did: wait for Sierra, don't re-enter
 	std::string LastConfigKey;               // detect input changes that need reconnect
 	std::string DebugSig;                    // last logged scan snapshot (throttle)
 	std::string LastScposSig;                // last SCPOS levels sent (throttle)
@@ -930,6 +932,27 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 		}
 	}
 
+	// If NT filled one of our exit (SL/TP) orders before Sierra filled its own
+	// (NT is real / faster; the Sierra master here is sim), NT goes flat while
+	// Sierra still shows the position. Latch that so position-sync (below) does
+	// NOT re-enter NT into a position Sierra is about to close - otherwise it
+	// churns market-entry/exit round-trips until Sierra catches up. Cleared once
+	// Sierra is flat too (the mismatch is resolved).
+	if (SierraPos == 0.0)
+		State->NTExitedAhead = false;
+	else
+	{
+		for (const std::string& ExId : State->ExitIds)
+		{
+			auto OIt = Snap.Orders.find(ExId);
+			if (OIt != Snap.Orders.end() && OIt->second.Status.find("Filled") != std::string::npos)
+			{
+				State->NTExitedAhead = true;
+				break;
+			}
+		}
+	}
+
 	// 2) PLACE new / CHANGE modified orders.
 	if (Enabled && Client->IsConnected())
 	{
@@ -952,6 +975,8 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 				State->Sent[Id] = M;
 				if (!M.Attached)
 					State->EntryIds.insert(Id); // track resting entry orders
+				else
+					State->ExitIds.insert(Id);  // track exit (SL/TP) orders
 			}
 			else if (OrdersDiffer(M, It->second))
 			{
@@ -971,6 +996,7 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 			{
 				Client->Send("CANCEL|id=" + It->first);
 				State->EntryIds.erase(It->first);
+				State->ExitIds.erase(It->first);
 				It = State->Sent.erase(It);
 			}
 			else
@@ -1020,7 +1046,8 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 		bool SameDirection = (NTPos == 0.0) || ((SierraPos > 0) == (NTPos > 0));
 		bool Adding = (std::fabs(SierraPos) > std::fabs(NTPos) + 1e-9) && SameDirection;
 
-		if (!HasRestingEntry && !PendingNTEntry && Adding && std::fabs(Delta) >= 1.0
+		if (!HasRestingEntry && !PendingNTEntry && !State->NTExitedAhead
+			&& Adding && std::fabs(Delta) >= 1.0
 			&& (NowMs() - State->LastMarketMs > 2000))
 		{
 			int Qty = (int)std::llround(std::fabs(Delta));
