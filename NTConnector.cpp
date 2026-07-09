@@ -555,8 +555,13 @@ struct StudyState
 	std::map<std::string, MirrorOrder> Sent; // ntId -> last params we sent to NT
 	bool WasFlat = true;
 	long long LastCloseSentMs = 0;
+	long long FlatSinceMs = 0;               // when Sierra most recently became flat (0 = not flat)
+	bool FlattenArmed = false;               // a real Sierra->flat transition is pending propagation to NT
+	long long FlattenDeadlineMs = 0;         // bounded retry deadline for the active flatten campaign (0 = not started)
 	long long LastMarketMs = 0;              // throttle position-sync market orders
 	std::set<std::string> EntryIds;          // NT ids of entry orders we placed
+	std::set<std::string> ExitIds;           // NT ids of exit (SL/TP) orders we placed
+	bool NTExitedAhead = false;              // NT filled an exit before Sierra did: wait for Sierra, don't re-enter
 	std::string LastConfigKey;               // detect input changes that need reconnect
 	std::string DebugSig;                    // last logged scan snapshot (throttle)
 	std::string LastScposSig;                // last SCPOS levels sent (throttle)
@@ -815,6 +820,13 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 		Debug.Format("NTConnector scan: SierraSymbol='%s' chartSymbol='%s' MirrorSimOnly=%d Enabled=%d\n",
 			SierraSymbol.GetChars(), sc.Symbol.GetChars(), MirrorSimOnly ? 1 : 0, Enabled ? 1 : 0);
 
+	// Sierra net position. Fetched before the scan so an order's exit-vs-entry
+	// role can be judged by side-vs-position, and reused by flatten/position-
+	// sync below.
+	s_SCPositionData Pos;
+	sc.GetTradePosition(Pos);
+	double SierraPos = Pos.PositionQuantity;
+
 	{
 		s_SCTradeOrder Order;
 		int Index = 0;
@@ -823,6 +835,17 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 		{
 			++Index;
 			++OrdersSeen;
+
+			// Classify exit (position-reducing bracket leg) vs entry. Do NOT rely
+			// on IsAttachedOrder() alone (ParentInternalOrderID != 0): Sierra zeroes
+			// the parent link once the entry fills, after which a released SL/TP
+			// looks like a resting entry - which bypasses the NT-fill gate AND trips
+			// the HasRestingEntry guard, suppressing the position-sync market order.
+			// The OCO sibling link survives the fill; side-vs-position is a backstop.
+			bool IsExit = Order.IsAttachedOrder()
+				|| Order.OCOSiblingInternalOrderID != 0
+				|| (SierraPos > 0 && Order.BuySell == BSE_SELL)
+				|| (SierraPos < 0 && Order.BuySell == BSE_BUY);
 
 			const char* Reason = nullptr;
 			bool Working = Order.IsWorking();
@@ -835,7 +858,7 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 
 			// Capture SL/TP prices for the monitor (independent of mirroring or
 			// gating, so they show even before the NT entry fills).
-			if (Working && Order.Symbol == SierraSymbol && Order.IsAttachedOrder())
+			if (Working && Order.Symbol == SierraSymbol && IsExit)
 			{
 				int t = Order.OrderTypeAsInt;
 				bool IsStop = (t == SCT_ORDERTYPE_STOP || t == SCT_ORDERTYPE_STOP_LIMIT
@@ -851,19 +874,26 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 			if (Reason == nullptr && !MapSierraOrderToNT(Order, M, SLAsStopLimit, sc.TickSize, SLOffsetTicks))
 				Reason = "skip:unsupported-type";
 
+			// A just-arrived working order can be seen before Sierra has populated
+			// its OrderQuantity, reading as 0. Never forward a zero-qty PLACE/CHANGE
+			// (NT rejects qty<=0, and it would land in Sent and later be CANCELled);
+			// skip it and pick it up on a later scan once the real qty is set.
+			if (Reason == nullptr && M.Qty <= 0.0)
+				Reason = "skip:qty-not-ready";
+
 			// NT-position gating: do not place attached exit orders (SL/TP) in NT
 			// until NT actually holds a position (entry filled, whether the entry
 			// was a mirrored resting order or a position-sync market order). This
 			// prevents a resting stop/limit from opening an unintended position
 			// when fills are not perfectly aligned.
-			if (Reason == nullptr && GateOnNTFill && Order.IsAttachedOrder()
+			if (Reason == nullptr && GateOnNTFill && IsExit
 				&& Snap.NTPositionQty == 0.0)
 			{
 				Reason = "skip:awaiting-NT-position";
 			}
 
 			if (Reason == nullptr)
-				M.Attached = Order.IsAttachedOrder();
+				M.Attached = IsExit;
 
 			if (DebugOn)
 			{
@@ -902,10 +932,34 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 		}
 	}
 
-	// Sierra net position (used by flatten sync and position-sync below).
-	s_SCPositionData Pos;
-	sc.GetTradePosition(Pos);
-	double SierraPos = Pos.PositionQuantity;
+	// If NT filled one of our exit (SL/TP) orders before Sierra filled its own
+	// (NT is real / faster; the Sierra master here is sim), NT goes flat while
+	// Sierra still shows the position. Latch that so position-sync (below) does
+	// NOT re-enter NT into a position Sierra is about to close - otherwise it
+	// churns market-entry/exit round-trips until Sierra catches up. Cleared once
+	// Sierra is flat too (the mismatch is resolved).
+	if (SierraPos == 0.0)
+		State->NTExitedAhead = false;
+	else
+	{
+		for (const std::string& ExId : State->ExitIds)
+		{
+			auto OIt = Snap.Orders.find(ExId);
+			if (OIt != Snap.Orders.end() && OIt->second.Status.find("Filled") != std::string::npos)
+			{
+				if (!State->NTExitedAhead)
+				{
+					SCString Note;
+					Note.Format("NTConnector: NT filled exit %s (%s) ahead of Sierra - "
+						"holding, will not re-enter until Sierra flattens.",
+						ExId.c_str(), OIt->second.Status.c_str());
+					sc.AddMessageToLog(Note, 0);
+				}
+				State->NTExitedAhead = true;
+				break;
+			}
+		}
+	}
 
 	// 2) PLACE new / CHANGE modified orders.
 	if (Enabled && Client->IsConnected())
@@ -929,6 +983,8 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 				State->Sent[Id] = M;
 				if (!M.Attached)
 					State->EntryIds.insert(Id); // track resting entry orders
+				else
+					State->ExitIds.insert(Id);  // track exit (SL/TP) orders
 			}
 			else if (OrdersDiffer(M, It->second))
 			{
@@ -948,6 +1004,7 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 			{
 				Client->Send("CANCEL|id=" + It->first);
 				State->EntryIds.erase(It->first);
+				State->ExitIds.erase(It->first);
 				It = State->Sent.erase(It);
 			}
 			else
@@ -997,7 +1054,8 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 		bool SameDirection = (NTPos == 0.0) || ((SierraPos > 0) == (NTPos > 0));
 		bool Adding = (std::fabs(SierraPos) > std::fabs(NTPos) + 1e-9) && SameDirection;
 
-		if (!HasRestingEntry && !PendingNTEntry && Adding && std::fabs(Delta) >= 1.0
+		if (!HasRestingEntry && !PendingNTEntry && !State->NTExitedAhead
+			&& Adding && std::fabs(Delta) >= 1.0
 			&& (NowMs() - State->LastMarketMs > 2000))
 		{
 			int Qty = (int)std::llround(std::fabs(Delta));
@@ -1018,26 +1076,57 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 		}
 	}
 
-	// 4) Flatten sync: if Sierra is flat (and no working orders) but NT still
-	//    holds a position, close it in NT. State-guarded to avoid spamming.
-	bool SierraFlat = (SierraPos == 0) && Desired.empty();
+	// 4) Flatten sync: propagate a *Sierra flatten* to NT. Fire only when Sierra
+	//    genuinely transitions from holding a position / working orders to flat
+	//    (i.e. you closed out in Sierra), after a short grace period, then retry
+	//    CLOSE for a bounded window until NT is flat. We deliberately do NOT
+	//    continuously police NT to match a flat Sierra: that would close a
+	//    position Sierra never had - a manual NT trade, or an NT (real) fill whose
+	//    Sierra (sim) order has not filled yet - which is exactly what must be left
+	//    alone. A momentary flat (order briefly out of the scan) is absorbed by the
+	//    grace period, and the campaign self-disarms once NT is flat or the window
+	//    elapses so it can never perpetually re-close later positions.
+	const long long FlattenGraceMs = 2000;         // Sierra must stay flat this long first
+	const long long FlattenRetryWindowMs = 15000;  // keep retrying CLOSE at most this long
+	const long long FlattenRetryEveryMs = 3000;
 
-	if (Enabled && In_FlattenSync.GetYesNo() && Client->IsConnected())
+	bool SierraFlat = (SierraPos == 0) && Desired.empty();
+	long long NowFlat = NowMs();
+
+	if (!SierraFlat)
 	{
-		if (SierraFlat && !State->WasFlat)
+		// Sierra holds a position or working orders: nothing to flatten. Any later
+		// flatten re-arms on the transition to flat below.
+		State->FlatSinceMs = 0;
+		State->FlattenArmed = false;
+		State->FlattenDeadlineMs = 0;
+	}
+	else
+	{
+		if (State->FlatSinceMs == 0)
 		{
-			// Just transitioned to flat in Sierra: ensure NT is flat too.
-			Client->Send("CLOSE");
-			State->LastCloseSentMs = NowMs();
+			State->FlatSinceMs = NowFlat;
+			// Arm only on a real transition (previous scan was not flat), so an
+			// already-flat Sierra never closes a position it never opened.
+			if (!State->WasFlat)
+				State->FlattenArmed = true;
 		}
-		else if (SierraFlat && Snap.NTPositionQty != 0.0)
+
+		if (Enabled && In_FlattenSync.GetYesNo() && Client->IsConnected()
+			&& State->FlattenArmed && (NowFlat - State->FlatSinceMs) >= FlattenGraceMs)
 		{
-			// Drift repair: Sierra flat but NT not. Re-close at most every 3s.
-			long long Now = NowMs();
-			if (Now - State->LastCloseSentMs > 3000)
+			bool FirstShot = (State->FlattenDeadlineMs == 0);
+			if (FirstShot)
+				State->FlattenDeadlineMs = NowFlat + FlattenRetryWindowMs;
+
+			if (Snap.NTPositionQty == 0.0 || NowFlat > State->FlattenDeadlineMs)
+			{
+				State->FlattenArmed = false;   // NT is flat, or window elapsed: done.
+			}
+			else if (FirstShot || (NowFlat - State->LastCloseSentMs > FlattenRetryEveryMs))
 			{
 				Client->Send("CLOSE");
-				State->LastCloseSentMs = Now;
+				State->LastCloseSentMs = NowFlat;
 			}
 		}
 	}
