@@ -869,6 +869,13 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 			if (Reason == nullptr && !MapSierraOrderToNT(Order, M, SLAsStopLimit, sc.TickSize, SLOffsetTicks))
 				Reason = "skip:unsupported-type";
 
+			// A just-arrived working order can be seen before Sierra has populated
+			// its OrderQuantity, reading as 0. Never forward a zero-qty PLACE/CHANGE
+			// (NT rejects qty<=0, and it would land in Sent and later be CANCELled);
+			// skip it and pick it up on a later scan once the real qty is set.
+			if (Reason == nullptr && M.Qty <= 0.0)
+				Reason = "skip:qty-not-ready";
+
 			// NT-position gating: do not place attached exit orders (SL/TP) in NT
 			// until NT actually holds a position (entry filled, whether the entry
 			// was a mirrored resting order or a position-sync market order). This
