@@ -947,6 +947,14 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 			auto OIt = Snap.Orders.find(ExId);
 			if (OIt != Snap.Orders.end() && OIt->second.Status.find("Filled") != std::string::npos)
 			{
+				if (!State->NTExitedAhead)
+				{
+					SCString Note;
+					Note.Format("NTConnector: NT filled exit %s (%s) ahead of Sierra - "
+						"holding, will not re-enter until Sierra flattens.",
+						ExId.c_str(), OIt->second.Status.c_str());
+					sc.AddMessageToLog(Note, 0);
+				}
 				State->NTExitedAhead = true;
 				break;
 			}
