@@ -555,6 +555,9 @@ struct StudyState
 	std::map<std::string, MirrorOrder> Sent; // ntId -> last params we sent to NT
 	bool WasFlat = true;
 	long long LastCloseSentMs = 0;
+	long long FlatSinceMs = 0;               // when Sierra most recently became flat (0 = not flat)
+	bool FlattenArmed = false;               // a real Sierra->flat transition is pending propagation to NT
+	long long FlattenDeadlineMs = 0;         // bounded retry deadline for the active flatten campaign (0 = not started)
 	long long LastMarketMs = 0;              // throttle position-sync market orders
 	std::set<std::string> EntryIds;          // NT ids of entry orders we placed
 	std::string LastConfigKey;               // detect input changes that need reconnect
@@ -1038,26 +1041,57 @@ SCSFExport scsf_NTConnector(SCStudyInterfaceRef sc)
 		}
 	}
 
-	// 4) Flatten sync: if Sierra is flat (and no working orders) but NT still
-	//    holds a position, close it in NT. State-guarded to avoid spamming.
-	bool SierraFlat = (SierraPos == 0) && Desired.empty();
+	// 4) Flatten sync: propagate a *Sierra flatten* to NT. Fire only when Sierra
+	//    genuinely transitions from holding a position / working orders to flat
+	//    (i.e. you closed out in Sierra), after a short grace period, then retry
+	//    CLOSE for a bounded window until NT is flat. We deliberately do NOT
+	//    continuously police NT to match a flat Sierra: that would close a
+	//    position Sierra never had - a manual NT trade, or an NT (real) fill whose
+	//    Sierra (sim) order has not filled yet - which is exactly what must be left
+	//    alone. A momentary flat (order briefly out of the scan) is absorbed by the
+	//    grace period, and the campaign self-disarms once NT is flat or the window
+	//    elapses so it can never perpetually re-close later positions.
+	const long long FlattenGraceMs = 2000;         // Sierra must stay flat this long first
+	const long long FlattenRetryWindowMs = 15000;  // keep retrying CLOSE at most this long
+	const long long FlattenRetryEveryMs = 3000;
 
-	if (Enabled && In_FlattenSync.GetYesNo() && Client->IsConnected())
+	bool SierraFlat = (SierraPos == 0) && Desired.empty();
+	long long NowFlat = NowMs();
+
+	if (!SierraFlat)
 	{
-		if (SierraFlat && !State->WasFlat)
+		// Sierra holds a position or working orders: nothing to flatten. Any later
+		// flatten re-arms on the transition to flat below.
+		State->FlatSinceMs = 0;
+		State->FlattenArmed = false;
+		State->FlattenDeadlineMs = 0;
+	}
+	else
+	{
+		if (State->FlatSinceMs == 0)
 		{
-			// Just transitioned to flat in Sierra: ensure NT is flat too.
-			Client->Send("CLOSE");
-			State->LastCloseSentMs = NowMs();
+			State->FlatSinceMs = NowFlat;
+			// Arm only on a real transition (previous scan was not flat), so an
+			// already-flat Sierra never closes a position it never opened.
+			if (!State->WasFlat)
+				State->FlattenArmed = true;
 		}
-		else if (SierraFlat && Snap.NTPositionQty != 0.0)
+
+		if (Enabled && In_FlattenSync.GetYesNo() && Client->IsConnected()
+			&& State->FlattenArmed && (NowFlat - State->FlatSinceMs) >= FlattenGraceMs)
 		{
-			// Drift repair: Sierra flat but NT not. Re-close at most every 3s.
-			long long Now = NowMs();
-			if (Now - State->LastCloseSentMs > 3000)
+			bool FirstShot = (State->FlattenDeadlineMs == 0);
+			if (FirstShot)
+				State->FlattenDeadlineMs = NowFlat + FlattenRetryWindowMs;
+
+			if (Snap.NTPositionQty == 0.0 || NowFlat > State->FlattenDeadlineMs)
+			{
+				State->FlattenArmed = false;   // NT is flat, or window elapsed: done.
+			}
+			else if (FirstShot || (NowFlat - State->LastCloseSentMs > FlattenRetryEveryMs))
 			{
 				Client->Send("CLOSE");
-				State->LastCloseSentMs = Now;
+				State->LastCloseSentMs = NowFlat;
 			}
 		}
 	}
